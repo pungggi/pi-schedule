@@ -33,9 +33,16 @@ jobs:
       # package.json is authoritative; this verifies nothing stray leaks in.
       - name: Verify packed tarball
         run: |
+          # `! grep` can never fail a `bash -e` step (errexit skips negated
+          # commands), so the negative check is spelled out. pipefail keeps a
+          # failed `npm pack` from hiding behind `tee`.
+          set -o pipefail
           npm pack --dry-run 2>&1 | tee pack.log
           # No tests, coverage, scripts, or dev-only files should ship.
-          ! grep -E '\b(test/|coverage/|scripts/|\.github/|vitest\.config)' pack.log
+          if grep -E '\b(test/|coverage/|scripts/|\.github/|vitest\.config)' pack.log; then
+            echo "::error::forbidden file in the tarball, see pack.log"
+            exit 1
+          fi
           # The extension entry + skill must be present (the actual payload).
           grep -E 'src/extension\.ts' pack.log
           grep -E 'skills/schedule/SKILL\.md' pack.log
