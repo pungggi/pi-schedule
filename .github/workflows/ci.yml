@@ -38,9 +38,16 @@ jobs:
           # failed `npm pack` from hiding behind `tee`.
           set -o pipefail
           npm pack --dry-run 2>&1 | tee pack.log
+          # Only the tarball's file lines: npm also logs script text such as
+          # "npm notice run … scripts/…", which is not a file in the package.
+          grep -E '^npm notice [0-9.]+[kMB]* +\S' pack.log > files.log || true
+          if [ ! -s files.log ]; then
+            echo "::error::no tarball file list found in pack.log, has npm's output format changed?"
+            exit 1
+          fi
           # No tests, coverage, scripts, or dev-only files should ship.
-          if grep -E '\b(test/|coverage/|scripts/|\.github/|vitest\.config)' pack.log; then
-            echo "::error::forbidden file in the tarball, see pack.log"
+          if grep -E '\b(test/|coverage/|scripts/|\.github/|vitest\.config)' files.log; then
+            echo "::error::forbidden file in the tarball, see files.log"
             exit 1
           fi
           # The extension entry + skill must be present (the actual payload).
