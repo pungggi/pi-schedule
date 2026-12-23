@@ -79,11 +79,24 @@ schedule
 | kind | What happens | Agent turn? |
 |------|----------------|-------------|
 | **prompt** (default) | Inject isolated task contract | yes |
-| **shell** | `pi.exec("bash", ["-lc", command])`; optional wake via `wakeOn` | only if wake fires |
+| **shell** | `pi.exec("bash", ["-lc", command])`; optional wake via `wakeOn`; a session line only on failure or wake | only if wake fires |
 | **notify** | UI/console reminder | no |
 | **message** | Session custom message (display only) | no |
 
-Shell jobs always store `tier=mutate` (command runs outside the agent tool path). Prefer `wakeOn=failure` for CI polls so success is silent.
+Shell jobs always store `tier=mutate` (command runs outside the agent tool path).
+
+**Shell transcript rule:** a run leaves a `Shell "<job>" exit N` line in the session in two cases only: the command failed (non-zero exit or killed), or the run woke the agent. A success that wakes nobody is quiet: it adds no transcript message, so it costs no context at the next turn.
+
+Quiet runs are still recorded. `schedule list` shows them as `runs` and `lastExit=0`, and `schedule history` lists each run with `shell exit=0`.
+
+| `wakeOn` | exit 0 | non-zero exit or killed |
+|---|---|---|
+| `always` | line + agent wake | line + agent wake |
+| `failure` | **quiet** | line + agent wake |
+| `success` | line + agent wake | line, no wake |
+| `never` | **quiet** | line, no wake |
+
+Prefer `wakeOn=failure` for CI polls so a green run is silent.
 
 **Never embed secrets in `command`.** The command is stored verbatim (it must re-run) and is visible in `list`; persisted shell *output* is automatically scrubbed of common credential shapes (`Bearer …`, `api_key=…`, `ghp_…`/`sk-…`/`AKIA…` tokens → `[REDACTED]`) before it lands in `schedules.json` or the session transcript — but redaction is pattern-based, not a guarantee. Use env vars or a credentials file instead.
 

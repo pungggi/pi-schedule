@@ -107,6 +107,26 @@ export function shouldWakeForShell(
 }
 
 /**
+ * Transcript policy for shell jobs: does this run leave a session message?
+ *
+ * A shell run leaves a transcript line iff it woke the agent or failed.
+ * A quiet success (exit 0 under `wakeOn=failure`, or any success under
+ * `wakeOn=never`) is silent: no line in the session, no context cost at the
+ * next turn. Quiet results stay visible via `schedule list` and
+ * `schedule history`.
+ */
+export function shouldTraceShellResult(
+  job: Pick<
+    ScheduledJob,
+    "wakeOn" | "prompt" | "successPrompt" | "failurePrompt"
+  >,
+  result: Pick<ShellRunResult, "code" | "killed">,
+): boolean {
+  if (!shellResultOk(result)) return true;
+  return shouldWakeForShell(job, result);
+}
+
+/**
  * Pick the follow-up instruction for a shell wake.
  * Priority: successPrompt | failurePrompt | prompt | generic.
  */

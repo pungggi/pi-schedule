@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { WakeOn } from "../src/types.js";
 import {
   ActionError,
   clampTimeoutMs,
@@ -8,6 +9,7 @@ import {
   normalizeJobAction,
   resolveWakeOn,
   selectShellFollowUp,
+  shouldTraceShellResult,
   shouldWakeForShell,
   shellResultOk,
   truncateOutput,
@@ -117,6 +119,48 @@ describe("wake policy", () => {
     expect(
       shouldWakeForShell({ wakeOn: "success", prompt: "x" }, killed),
     ).toBe(false);
+  });
+
+  it("shouldTraceShellResult: traced iff the run woke the agent or failed", () => {
+    const results = { ok, fail, killed };
+    // [wakeOn, result, leaves a transcript line]
+    const cases: Array<[WakeOn, keyof typeof results, boolean]> = [
+      ["always", "ok", true],
+      ["always", "fail", true],
+      ["always", "killed", true],
+      ["failure", "ok", false], // the quiet success (issue #24)
+      ["failure", "fail", true],
+      ["failure", "killed", true],
+      ["success", "ok", true],
+      ["success", "fail", true], // no wake, but a failure is always traced
+      ["success", "killed", true],
+      ["never", "ok", false],
+      ["never", "fail", true],
+      ["never", "killed", true],
+    ];
+    for (const [wakeOn, label, expected] of cases) {
+      const job = { wakeOn, prompt: "x" };
+      const result = results[label];
+      expect(shouldTraceShellResult(job, result), `${wakeOn} × ${label}`).toBe(
+        expected,
+      );
+      // Invariant: traced = woke OR failed.
+      expect(
+        shouldTraceShellResult(job, result),
+        `${wakeOn} × ${label} invariant`,
+      ).toBe(shouldWakeForShell(job, result) || !shellResultOk(result));
+    }
+  });
+
+  it("shouldTraceShellResult: a job without wakeOn follows the resolved default", () => {
+    const bare = { prompt: "" }; // no wakeOn, no follow-up text
+    // No wakeOn + follow-up text → defaults to "always" → a success is traced.
+    expect(shouldTraceShellResult({ prompt: "look" }, ok)).toBe(true);
+    // No wakeOn + no follow-up text → defaults to "never" → a success is silent.
+    expect(shouldTraceShellResult(bare, ok)).toBe(false);
+    // A failure is traced regardless of the default.
+    expect(shouldTraceShellResult(bare, fail)).toBe(true);
+    expect(shouldTraceShellResult(bare, killed)).toBe(true);
   });
 
   it("selectShellFollowUp priority", () => {
