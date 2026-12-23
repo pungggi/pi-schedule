@@ -20,6 +20,7 @@ import {
   DEFAULT_JOB_ACTION,
   DEFAULT_SHELL_TIMEOUT_MS,
   selectShellFollowUp,
+  shouldTraceShellResult,
   shouldWakeForShell,
   terminalReason,
   truncateOutput,
@@ -592,15 +593,22 @@ export class ScheduleRunner {
       stderr: redactSecrets(lastShell.stderr),
     };
 
-    this.opts.pi.sendMessage?.(
-      {
-        customType: "pi-schedule",
-        content: `Shell "${job.name}" exit ${lastShell.code}${lastShell.killed ? " (killed)" : ""}: ${command}`,
-        display: true,
-        details: { jobId: job.id, action: "shell", runId: opts.runId, result: persistedShell },
-      },
-      { triggerTurn: false },
-    );
+    // Transcript rule (see shouldTraceShellResult): a shell run leaves a
+    // session line iff it woke the agent or failed. A quiet success is
+    // silent; it stays visible via `schedule list` (runs, lastExit) and
+    // `schedule history`. The line still goes out BEFORE the wake prompt.
+    const trace = shouldTraceShellResult(job, lastShell);
+    if (trace) {
+      this.opts.pi.sendMessage?.(
+        {
+          customType: "pi-schedule",
+          content: `Shell "${job.name}" exit ${lastShell.code}${lastShell.killed ? " (killed)" : ""}: ${command}`,
+          display: true,
+          details: { jobId: job.id, action: "shell", runId: opts.runId, result: persistedShell },
+        },
+        { triggerTurn: false },
+      );
+    }
 
     let wokeAgent = false;
     if (shouldWakeForShell(job, lastShell)) {
