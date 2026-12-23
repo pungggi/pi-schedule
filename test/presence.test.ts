@@ -111,4 +111,28 @@ describe("SessionPresence", () => {
     expect(presence.aliveForGlobal()).toEqual([]);
     expect(presence.aliveForProject("/proj/a")).toEqual([]);
   });
+
+  it("stores ids that sanitize identically (a/b vs a_b) in separate files", () => {
+    const dir = freshDir();
+    const { presence } = makePresence(dir);
+    presence.heartbeat("a/b", "/proj/a");
+    presence.heartbeat("a_b", "/proj/a");
+    const files = readdirSync(dir).filter((f) => f.endsWith(".json"));
+    expect(files).toHaveLength(2);
+    expect(presence.aliveForGlobal().sort()).toEqual(["a/b", "a_b"]);
+    presence.remove("a/b");
+    expect(presence.aliveForGlobal()).toEqual(["a_b"]);
+  });
+
+  it("truncates long session ids to a file name under 100 chars", () => {
+    const dir = freshDir();
+    const { presence } = makePresence(dir);
+    const longId = "x".repeat(300);
+    presence.heartbeat(longId, "/proj/a");
+    const files = readdirSync(dir).filter((f) => f.endsWith(".json"));
+    expect(files).toHaveLength(1);
+    expect(files[0]!.length).toBeLessThan(100);
+    expect(files[0]).toMatch(/^s-x{64}\.[0-9a-f]{12}\.json$/);
+    expect(presence.aliveForGlobal()).toEqual([longId]);
+  });
 });

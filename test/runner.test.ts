@@ -1441,9 +1441,13 @@ describe("ScheduleRunner — origin-first delivery ladder", () => {
     await h.runner.fireDue(h.ctx, { source: "session_start" });
 
     expect(h.sent).toHaveLength(0); // NO surprise agent turn
+    expect(h.privilege.pendingCount()).toBe(0); // no privilege registration
     expect(h.customMessages).toHaveLength(1); // a notify instead
+    expect(h.customMessages[0]?.content).toContain("the session that created it is gone");
     expect(h.customMessages[0]?.content).toContain("run_now");
     expect(h.customMessages[0]?.triggerTurn).toBe(false);
+    expect(h.notifies).toHaveLength(1);
+    expect(h.notifies[0]).toContain("run_now");
     const after = h.store.get(job.id, h.project)!;
     expect(after.lastStatus).toBe("ok"); // delivered (as notify) + advanced
     expect(new Date(after.nextRunAt).getTime()).toBeGreaterThan(
@@ -1491,5 +1495,89 @@ describe("ScheduleRunner — origin-first delivery ladder", () => {
     await h.runner.fireDue(h.ctx, { source: "run_now", jobIds: [job.id] });
 
     expect(h.sent).toHaveLength(1); // explicit user act here → full turn
+  });
+
+  it("D1: shell job in role=notify with exit 1 and wakeOn=failure wakes once and leaves one transcript line", async () => {
+    const h = makeHarness({
+      sessionId: "B", // smallest live id → elected owner (role="notify")
+      execResult: { stderr: "boom", code: 1 },
+    });
+    h.trust.trust(h.project);
+    const job = h.store.create({
+      name: "ci",
+      prompt: "Inspect the failure.",
+      action: "shell",
+      command: "false",
+      wakeOn: "failure",
+      tier: "mutate",
+      schedule: parseSchedule("every 1h"),
+      scope: "project",
+      projectPath: h.project,
+    });
+    h.setOrigin(job.id, "A"); // origin gone
+    h.addPresence("C"); // another live session
+    h.forceDue(job.id);
+
+    await h.runner.fireDue(h.ctx, { source: "session_start" });
+
+    expect(h.execCalls).toHaveLength(1);
+    expect(h.customMessages).toHaveLength(1);
+    expect(h.customMessages[0]?.content).toBe('Shell "ci" exit 1: false');
+    expect(h.customMessages[0]?.triggerTurn).toBe(false);
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0]?.content).toContain("exitCode: 1");
+    expect(h.privilege.pendingCount()).toBe(1); // wokeAgent === true
+    const after = h.store.get(job.id, h.project)!;
+    expect(after.lastStatus).toBe("ok");
+    expect(after.lastShell?.code).toBe(1);
+    expect(new Date(after.nextRunAt).getTime()).toBeGreaterThan(
+      new Date(T0).getTime(),
+    );
+    const history = h.ledger.history({ jobId: job.id });
+    expect(history.some((r) => r.detail?.includes("shell exit=1 woke"))).toBe(
+      true,
+    );
+  });
+
+  it("D1: shell job in role=notify with exit 0 and wakeOn=failure stays quiet and advances", async () => {
+    const h = makeHarness({
+      sessionId: "B", // smallest live id → elected owner (role="notify")
+      execResult: { stdout: "green\n", code: 0 },
+    });
+    h.trust.trust(h.project);
+    const job = h.store.create({
+      name: "ci",
+      prompt: "Inspect the failure.",
+      action: "shell",
+      command: "true",
+      wakeOn: "failure",
+      tier: "mutate",
+      schedule: parseSchedule("every 1h"),
+      scope: "project",
+      projectPath: h.project,
+    });
+    h.setOrigin(job.id, "A"); // origin gone
+    h.addPresence("C"); // another live session
+    h.forceDue(job.id);
+
+    await h.runner.fireDue(h.ctx, { source: "session_start" });
+
+    expect(h.execCalls).toHaveLength(1);
+    expect(h.customMessages).toEqual([]);
+    expect(h.sent).toEqual([]);
+    expect(h.privilege.pendingCount()).toBe(0);
+    const after = h.store.get(job.id, h.project)!;
+    expect(after.lastStatus).toBe("ok");
+    expect(after.lastShell?.code).toBe(0);
+    expect(after.runCount).toBe(1);
+    expect(new Date(after.nextRunAt).getTime()).toBeGreaterThan(
+      new Date(T0).getTime(),
+    );
+    const history = h.ledger.history({ jobId: job.id });
+    expect(
+      history.some(
+        (r) => r.detail?.includes("shell exit=0") && !r.detail.includes("woke"),
+      ),
+    ).toBe(true);
   });
 });
