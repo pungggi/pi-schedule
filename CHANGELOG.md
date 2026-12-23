@@ -6,8 +6,10 @@ All notable changes to `pi-schedule`. Versions are tag-driven: pushing `vX.Y.Z` 
 
 ### Fixed
 
-- **Quiet shell success leaves no transcript message**: a `kind=shell` job with `wakeOn=failure` appended one `Shell "<job>" exit 0` session message per tick, although the docs promise that a green run is silent (#24). Why: those lines stack between turns and all become model input at the next user message. One 30-minute watch job left 15 identical lines (about 2 KB) in a single session between two turns. A shell run now leaves a session line only when it woke the agent or failed (`shouldTraceShellResult`). Quiet runs stay visible in `schedule list` (`runs`, `lastExit`) and in `schedule history`. `notify` and `message` jobs keep their display message.
-- 7 new tests: the `shouldTraceShellResult` matrix (4 `wakeOn` values × ok / exit 1 / killed) and 5 runner tests for the transcript rule. 282 total.
+- **Quiet shell success leaves no transcript message**: a `kind=shell` job used to append one `Shell "<job>" exit 0` session message per tick, even when the run woke nobody (#24). A shell run now leaves a session line only when it woke the agent or failed (`shouldTraceShellResult`). `notify` and `message` jobs keep their display message.
+  - Why: those lines stack between turns and all become model input at the next user message. One 30-minute watch job left 15 identical lines (about 2 KB) in a single session between two turns.
+  - Rule: a failure (non-zero exit or killed) always leaves its line. A success leaves one only when the agent is woken, so three cases are silent: exit 0 under `wakeOn=failure`, exit 0 under `wakeOn=never`, and exit 0 for a job without `wakeOn` and without follow-up text (its default is `never`). Quiet runs stay visible in `schedule list` (`runs`, `lastExit`) and in `schedule history` (`shell exit=0`).
+- 9 new tests: the `shouldTraceShellResult` matrix (4 `wakeOn` values × ok / exit 1 / killed) and 7 runner tests for the transcript rule. 284 total.
 
 ## 0.6.1 - 2026-11-08
 

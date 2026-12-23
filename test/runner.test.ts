@@ -1374,4 +1374,35 @@ describe("ScheduleRunner — shell transcript rule (#24)", () => {
     expect(h.sent).toEqual([]);
     expect(h.store.get(job.id, h.project)?.lastShell?.code).toBe(0);
   });
+
+  it("shell: wakeOn=failure + killed (exit 0) leaves its \"exit 0 (killed)\" line and wakes the agent", async () => {
+    const h = makeHarness({ execResult: { code: 0, killed: true } });
+    const job = createShellJob(h, { wakeOn: "failure", command: "sleep 60" });
+    h.forceDue(job.id);
+    await h.runner.fireDue(h.ctx, { source: "session_start" });
+
+    // A killed run is a failure even with exit code 0: line + wake.
+    expect(h.customMessages).toHaveLength(1);
+    expect(h.customMessages[0]?.content).toBe(
+      'Shell "ci" exit 0 (killed): sleep 60',
+    );
+    expect(h.sent).toHaveLength(1);
+    expect(h.privilege.pendingCount()).toBe(1);
+    const after = h.store.get(job.id, h.project)!;
+    expect(after.lastShell?.killed).toBe(true);
+    expect(after.lastShell?.ok).toBe(false);
+  });
+
+  it("shell: wakeOn=success + exit 1 leaves its line but does not wake the agent", async () => {
+    const h = makeHarness({ execResult: { stderr: "boom", code: 1 } });
+    const job = createShellJob(h, { wakeOn: "success", command: "false" });
+    h.forceDue(job.id);
+    await h.runner.fireDue(h.ctx, { source: "session_start" });
+
+    // No wake (wakeOn=success ignores failures), but a failure is always traced.
+    expect(h.customMessages).toHaveLength(1);
+    expect(h.customMessages[0]?.content).toBe('Shell "ci" exit 1: false');
+    expect(h.sent).toHaveLength(0);
+    expect(h.privilege.pendingCount()).toBe(0);
+  });
 });
