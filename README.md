@@ -79,11 +79,24 @@ schedule
 | kind | What happens | Agent turn? |
 |------|----------------|-------------|
 | **prompt** (default) | Inject isolated task contract | yes |
-| **shell** | `pi.exec("bash", ["-lc", command])`; optional wake via `wakeOn` | only if wake fires |
+| **shell** | `pi.exec("bash", ["-lc", command])`; optional wake via `wakeOn`; a session line only on failure or wake | only if wake fires |
 | **notify** | UI/console reminder | no |
 | **message** | Session custom message (display only) | no |
 
-Shell jobs always store `tier=mutate` (command runs outside the agent tool path). Prefer `wakeOn=failure` for CI polls so success is silent.
+Shell jobs always store `tier=mutate` (command runs outside the agent tool path).
+
+**Shell transcript rule:** a run leaves a `Shell "<job>" exit N` line in the session in two cases only: the command failed (non-zero exit or killed), or the run woke the agent. A success that wakes nobody is quiet: it adds no transcript message, so it costs no context at the next turn.
+
+Quiet runs are still recorded. `schedule list` shows them as `runs` and `lastExit=0`, and `schedule history` lists each run with `shell exit=0`.
+
+| `wakeOn` | exit 0 | non-zero exit or killed |
+|---|---|---|
+| `always` | line + agent wake | line + agent wake |
+| `failure` | **quiet** | line + agent wake |
+| `success` | line + agent wake | line, no wake |
+| `never` | **quiet** | line, no wake |
+
+Prefer `wakeOn=failure` for CI polls so a green run is silent.
 
 **Never embed secrets in `command`.** The command is stored verbatim (it must re-run) and is visible in `list`; persisted shell *output* is automatically scrubbed of common credential shapes (`Bearer …`, `api_key=…`, `ghp_…`/`sk-…`/`AKIA…` tokens → `[REDACTED]`) before it lands in `schedules.json` or the session transcript — but redaction is pattern-based, not a guarantee. Use env vars or a credentials file instead.
 
@@ -196,6 +209,34 @@ schedule action=cancel id=abc123def456
 5. **`run_now`**: attempts force delivery; tool reports **actual** status (`ok` / `locked` / `error`), never invents success.
 6. **Locks + ledger**: O_EXCL file lock + idempotency key; forensic trail in `~/.pi-schedule/runs.jsonl`.
 
+### Origin-first delivery (multi-session projects)
+
+A due job is evaluated inside every live session on the project. Without
+routing, whichever session fires first wins the lock and gets the turn. The
+**origin-first ladder** routes delivery instead:
+
+1. **Origin session alive**: the session that created the job (recorded as
+   `originSessionId`) delivers the full turn, and every other session defers
+   with no lock, ledger write, or schedule advance.
+2. **Origin gone, lone session**: the single remaining session delivers the
+   full turn, since one session is not ambiguous.
+3. **Origin gone, several sessions open**: one owner is elected
+   deterministically (smallest live session id) and prompt jobs emit a
+   **notify** (`schedule action=run_now id=…`) instead of starting an agent
+   turn. Shell jobs keep their `wakeOn` setting, run once under the lock in
+   the elected owner, and wake there if configured. Display-only kinds
+   (`notify`, `message`) are unaffected, and every other session defers.
+
+While the origin session is alive, a job waits for it, including when that
+session is busy. A job without an origin stays in notify mode for prompt jobs
+while more than one session is open. `run_now` always delivers in the current
+session, ignoring the ladder.
+
+Liveness comes from per-session heartbeat files under
+`~/.pi-schedule/presence/` (fresh within 3 ticks and pid-alive), refreshed
+every tick and removed on shutdown. On a pi build that does not expose a
+session id, delivery degrades to the previous single-flight behavior.
+
 Fired jobs use an isolated prompt contract:
 
 ```text
@@ -220,6 +261,7 @@ jobId: …
   runs.jsonl
   trusted.json
   locks/
+  presence/          # per-session heartbeats (origin-first delivery)
 
 <project>/.pi/schedule.json
 ```

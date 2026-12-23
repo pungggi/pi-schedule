@@ -2,6 +2,13 @@
 
 All notable changes to `pi-schedule`. Versions are tag-driven: pushing `vX.Y.Z` triggers CI to publish with OIDC + provenance (see `docs/PUBLISHING.md`). Date format: YYYY-MM-DD.
 
+## 0.6.2 - 2026-12-23
+
+### Fixed
+
+- **Quiet shell success leaves no transcript message**: a `kind=shell` job with `wakeOn=failure` appended one `Shell "<job>" exit 0` session message per tick, although the docs promise that a green run is silent (#24). Why: those lines stack between turns and all become model input at the next user message. One 30-minute watch job left 15 identical lines (about 2 KB) in a single session between two turns. A shell run now leaves a session line only when it woke the agent or failed (`shouldTraceShellResult`). Quiet runs stay visible in `schedule list` (`runs`, `lastExit`) and in `schedule history`. `notify` and `message` jobs keep their display message.
+- 7 new tests: the `shouldTraceShellResult` matrix (4 `wakeOn` values × ok / exit 1 / killed) and 5 runner tests for the transcript rule. 282 total.
+
 ## 0.6.1 - 2026-11-08
 
 ### Changed

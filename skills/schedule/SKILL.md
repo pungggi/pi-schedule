@@ -85,7 +85,7 @@ schedule
 | Want | kind | Notes |
 |---|---|---|
 | Agent does the work (review, summarize, draft) | **prompt** (default) | Isolated contract + tier enforcement |
-| Run a command; wake agent only sometimes | **shell** | No model tokens on quiet success; use `wakeOn=failure` for CI |
+| Run a command; wake agent only sometimes | **shell** | A quiet success leaves no session line and costs no model tokens; use `wakeOn=failure` for CI |
 | Nudge the human only | **notify** | UI/console; no agent turn |
 | Drop a note into the session | **message** | Display-only custom message; no agent turn |
 
@@ -93,6 +93,7 @@ schedule
 - Requires `command`. Always stored as `tier=mutate`.
 - `wakeOn` default: `always` if any follow-up text (`prompt` / `successPrompt` / `failurePrompt`) is set, else `never`.
 - Prefer **`wakeOn=failure`** for polls (pipeline, deploy, tests) so green stays silent.
+- **Transcript rule:** every failure leaves a `Shell "<job>" exit N` line in the session. A success leaves one only when the agent is woken. Quiet runs stay visible in `schedule list` (`runs`, `lastExit`) and in `schedule history`.
 - Follow-up priority: `successPrompt` → `failurePrompt` → `prompt` → generic review text.
 - **Windows shell:** jobs run via Git Bash (MSYS) — the bare `bash` is ambiguous (PATH can resolve to the WSL launcher, which exits non-zero with no execution when no distro is installed). Override the binary with `PI_SCHEDULE_SHELL=/absolute/path/to/bash`.
 
@@ -252,6 +253,9 @@ schedule action=create name="standup-prep"
   job's `lastStatus` is `error`.
 - **Stop noise:** `action=disable` pauses a job (keeps it); `action=cancel`
   deletes it. Don't leave noisy jobs running.
+- **Origin session:** the session that creates a job is its origin. When that
+  session is gone and several sessions are open, prompt jobs only leave a
+  notice. Create long-lived jobs from a long-lived session.
 
 ## Reference
 

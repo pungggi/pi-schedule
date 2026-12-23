@@ -43,6 +43,8 @@ interface HarnessOpts {
   hasInitialPrompt?: boolean;
   hasUI?: boolean;
   noSendMessage?: boolean;
+  /** This session's id, exposed via ctx.sessionManager.getSessionId(). */
+  sessionId?: string;
   execResult?: { stdout?: string; stderr?: string; code?: number; killed?: boolean };
   execThrows?: boolean;
   compactionWaitMs?: number;
@@ -129,6 +131,9 @@ function makeHarness(opts: HarnessOpts = {}) {
     hasUI: opts.hasUI ?? true,
     isIdle: () => idle,
     ui: { notify: (m: string) => notifies.push(m) },
+    ...(opts.sessionId
+      ? { sessionManager: { getSessionId: () => opts.sessionId } }
+      : {}),
   } as unknown as ExtensionContext;
 
   const runner = new ScheduleRunner({
@@ -184,8 +189,22 @@ function makeHarness(opts: HarnessOpts = {}) {
     notifies,
     execCalls,
     lockDir: paths.lockDir,
+    presenceDir: paths.presenceDir,
     createGlobal,
     createProject,
+    /** Stamp an origin session id onto an existing job. */
+    setOrigin: (id: string, originSessionId: string) => {
+      const j = store.get(id, project)!;
+      store.upsert({ ...j, originSessionId });
+    },
+    /** Simulate another live session by writing a fresh heartbeat record. */
+    addPresence: (sessionId: string, cwd: string = project) => {
+      mkdirSync(paths.presenceDir, { recursive: true });
+      writeFileSync(
+        join(paths.presenceDir, `${sessionId}.json`),
+        JSON.stringify({ sessionId, pid: process.pid, cwd, lastSeen: Date.now() }),
+      );
+    },
     setClock: (d: Date) => {
       clock = d;
     },
@@ -1250,5 +1269,315 @@ describe("ScheduleRunner — compaction busy-wait", () => {
     expect(h.sent).toHaveLength(1);
     const after = h.store.get(job.id, h.project)!;
     expect(after.lastStatus).toBe("ok");
+  });
+});
+
+/*
+ * Issue #24: a quiet shell success must leave no transcript message.
+ *
+ * Transcript rule (shouldTraceShellResult in action.ts): a shell run leaves
+ * a `Shell "<job>" exit N` session line iff it woke the agent or failed.
+ * Quiet runs are still recorded in the store row and the run ledger.
+ */
+describe("ScheduleRunner — shell transcript rule (#24)", () => {
+  type Harness = ReturnType<typeof makeHarness>;
+  type ShellOver = Partial<Pick<ScheduledJob, "command" | "wakeOn" | "prompt">>;
+
+  interface PiChannels {
+    sendMessage(
+      message: { content: string },
+      o?: { triggerTurn?: boolean },
+    ): void;
+    sendUserMessage(
+      content: string,
+      o?: { deliverAs?: "steer" | "followUp" },
+    ): void;
+  }
+
+  /** Global shell job named "ci". Defaults: `command="true"`, `wakeOn="never"`. */
+  function createShellJob(h: Harness, over: ShellOver = {}): ScheduledJob {
+    return h.store.create({
+      name: "ci",
+      prompt: "",
+      action: "shell",
+      command: "true",
+      wakeOn: "never",
+      tier: "mutate",
+      schedule: parseSchedule("every 1h"),
+      scope: "global",
+      ...over,
+    });
+  }
+
+  it("shell: wakeOn=failure + exit 0 sends no transcript message (quiet success)", async () => {
+    const h = makeHarness({ execResult: { stdout: "green\n", code: 0 } });
+    const job = createShellJob(h, { wakeOn: "failure", command: "glab ci status" });
+    const channels = h.pi as unknown as PiChannels;
+    const sendMessage = vi.spyOn(channels, "sendMessage");
+    const sendUserMessage = vi.spyOn(channels, "sendUserMessage");
+    h.forceDue(job.id);
+    await h.runner.fireDue(h.ctx, { source: "session_start" });
+
+    // Quiet: no transcript line, no agent turn.
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(sendUserMessage).not.toHaveBeenCalled();
+    expect(h.customMessages).toEqual([]);
+    expect(h.sent).toEqual([]);
+    expect(h.privilege.pendingCount()).toBe(0);
+
+    // The run itself is still recorded.
+    expect(h.execCalls).toHaveLength(1);
+    const after = h.store.get(job.id, h.project)!;
+    expect(after.lastStatus).toBe("ok");
+    expect(after.lastShell?.code).toBe(0);
+    expect(after.runCount).toBe(1);
+    const history = h.ledger.history({ jobId: job.id });
+    expect(history.some((r) => r.detail?.includes("shell exit=0"))).toBe(true);
+  });
+
+  it("shell: wakeOn=failure + exit 1 still leaves its line and wakes the agent", async () => {
+    const h = makeHarness({ execResult: { stderr: "boom", code: 1 } });
+    const job = createShellJob(h, {
+      wakeOn: "failure",
+      command: "false",
+      prompt: "Inspect the failure.",
+    });
+    h.forceDue(job.id);
+    await h.runner.fireDue(h.ctx, { source: "session_start" });
+
+    expect(h.customMessages).toHaveLength(1);
+    expect(h.customMessages[0]?.content).toBe('Shell "ci" exit 1: false');
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0]?.content).toContain("exitCode: 1");
+    expect(h.privilege.pendingCount()).toBe(1);
+  });
+
+  it("shell: wakeOn=always + exit 0 leaves its line, sent before the wake prompt", async () => {
+    const h = makeHarness({ execResult: { stdout: "green\n", code: 0 } });
+    const job = createShellJob(h, { wakeOn: "always", command: "true" });
+    const channels = h.pi as unknown as PiChannels;
+    const sendMessage = vi.spyOn(channels, "sendMessage");
+    const sendUserMessage = vi.spyOn(channels, "sendUserMessage");
+    h.forceDue(job.id);
+    await h.runner.fireDue(h.ctx, { source: "session_start" });
+
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    expect(sendUserMessage).toHaveBeenCalledTimes(1);
+    expect(h.customMessages[0]?.content).toBe('Shell "ci" exit 0: true');
+    expect(h.customMessages[0]?.triggerTurn).toBe(false);
+    // vitest numbers calls globally, in call order.
+    const traceOrder = sendMessage.mock.invocationCallOrder[0]!;
+    const wakeOrder = sendUserMessage.mock.invocationCallOrder[0]!;
+    expect(traceOrder).toBeLessThan(wakeOrder);
+  });
+
+  it("shell: wakeOn=never + exit 1 leaves its line but does not wake the agent", async () => {
+    const h = makeHarness({ execResult: { stderr: "boom", code: 1 } });
+    const job = createShellJob(h, { wakeOn: "never", command: "false" });
+    h.forceDue(job.id);
+    await h.runner.fireDue(h.ctx, { source: "session_start" });
+
+    expect(h.customMessages).toHaveLength(1);
+    expect(h.customMessages[0]?.content).toBe('Shell "ci" exit 1: false');
+    expect(h.sent).toHaveLength(0);
+    expect(h.privilege.pendingCount()).toBe(0);
+  });
+
+  it("shell: wakeOn=never + exit 0 sends no transcript message either", async () => {
+    const h = makeHarness({ execResult: { stdout: "green\n", code: 0 } });
+    const job = createShellJob(h, { wakeOn: "never", command: "true" });
+    h.forceDue(job.id);
+    await h.runner.fireDue(h.ctx, { source: "session_start" });
+
+    expect(h.customMessages).toEqual([]);
+    expect(h.sent).toEqual([]);
+    expect(h.store.get(job.id, h.project)?.lastShell?.code).toBe(0);
+  });
+});
+
+describe("ScheduleRunner — origin-first delivery ladder", () => {
+  it("delivers a full turn in the session that created the job", async () => {
+    const h = makeHarness({ sessionId: "A" });
+    h.trust.trust(h.project);
+    const job = h.createProject("mine");
+    h.setOrigin(job.id, "A");
+    h.forceDue(job.id);
+
+    await h.runner.fireDue(h.ctx, { source: "session_start" });
+
+    expect(h.sent).toHaveLength(1); // full agent turn
+    expect(h.sent[0]?.content).toContain("[scheduled-task]");
+    expect(h.store.get(job.id, h.project)!.lastStatus).toBe("ok");
+  });
+
+  it("defers (no-op) in a non-origin session while the origin is alive", async () => {
+    const h = makeHarness({ sessionId: "B" });
+    h.trust.trust(h.project);
+    const job = h.createProject("mine");
+    h.setOrigin(job.id, "A");
+    h.addPresence("A"); // origin session A is alive
+    h.forceDue(job.id);
+
+    await h.runner.fireDue(h.ctx, { source: "session_start" });
+
+    expect(h.sent).toHaveLength(0); // no turn here
+    expect(h.customMessages).toHaveLength(0); // no notify here either
+    const after = h.store.get(job.id, h.project)!;
+    expect(after.lastStatus).toBeNull(); // untouched — origin handles it
+    expect(after.runCount).toBe(0);
+    expect(after.nextRunAt).toBe(T0); // still due
+  });
+
+  it("downgrades to a notify (no turn) in the elected owner when origin is gone and several sessions are open", async () => {
+    // self "B" is the lexicographically-smallest live id → the owner.
+    const h = makeHarness({ sessionId: "B" });
+    h.trust.trust(h.project);
+    const job = h.createProject("mine");
+    h.setOrigin(job.id, "A"); // A is NOT in presence → gone
+    h.addPresence("C"); // another open session
+    h.addPresence("D");
+    h.forceDue(job.id);
+
+    await h.runner.fireDue(h.ctx, { source: "session_start" });
+
+    expect(h.sent).toHaveLength(0); // NO surprise agent turn
+    expect(h.privilege.pendingCount()).toBe(0); // no privilege registration
+    expect(h.customMessages).toHaveLength(1); // a notify instead
+    expect(h.customMessages[0]?.content).toContain("the session that created it is gone");
+    expect(h.customMessages[0]?.content).toContain("run_now");
+    expect(h.customMessages[0]?.triggerTurn).toBe(false);
+    expect(h.notifies).toHaveLength(1);
+    expect(h.notifies[0]).toContain("run_now");
+    const after = h.store.get(job.id, h.project)!;
+    expect(after.lastStatus).toBe("ok"); // delivered (as notify) + advanced
+    expect(new Date(after.nextRunAt).getTime()).toBeGreaterThan(
+      new Date(T0).getTime(),
+    );
+  });
+
+  it("defers (no-op) in a non-owner session when origin is gone and several are open", async () => {
+    const h = makeHarness({ sessionId: "D" }); // not the smallest → not owner
+    h.trust.trust(h.project);
+    const job = h.createProject("mine");
+    h.setOrigin(job.id, "A");
+    h.addPresence("B");
+    h.addPresence("C");
+    h.forceDue(job.id);
+
+    await h.runner.fireDue(h.ctx, { source: "session_start" });
+
+    expect(h.sent).toHaveLength(0);
+    expect(h.customMessages).toHaveLength(0);
+    expect(h.store.get(job.id, h.project)!.lastStatus).toBeNull();
+  });
+
+  it("delivers a full turn in a lone session even when it is not the origin", async () => {
+    const h = makeHarness({ sessionId: "B" });
+    h.trust.trust(h.project);
+    const job = h.createProject("mine");
+    h.setOrigin(job.id, "A"); // A gone, B is the only live session
+    h.forceDue(job.id);
+
+    await h.runner.fireDue(h.ctx, { source: "session_start" });
+
+    expect(h.sent).toHaveLength(1); // full turn — single session is not confusing
+    expect(h.store.get(job.id, h.project)!.lastStatus).toBe("ok");
+  });
+
+  it("run_now always delivers a full turn in the current session, ignoring origin", async () => {
+    const h = makeHarness({ sessionId: "B" });
+    h.trust.trust(h.project);
+    const job = h.createProject("mine");
+    h.setOrigin(job.id, "A");
+    h.addPresence("A"); // origin alive elsewhere
+    h.forceDue(job.id);
+
+    await h.runner.fireDue(h.ctx, { source: "run_now", jobIds: [job.id] });
+
+    expect(h.sent).toHaveLength(1); // explicit user act here → full turn
+  });
+
+  it("D1: shell job in role=notify with exit 1 and wakeOn=failure wakes once and leaves one transcript line", async () => {
+    const h = makeHarness({
+      sessionId: "B", // smallest live id → elected owner (role="notify")
+      execResult: { stderr: "boom", code: 1 },
+    });
+    h.trust.trust(h.project);
+    const job = h.store.create({
+      name: "ci",
+      prompt: "Inspect the failure.",
+      action: "shell",
+      command: "false",
+      wakeOn: "failure",
+      tier: "mutate",
+      schedule: parseSchedule("every 1h"),
+      scope: "project",
+      projectPath: h.project,
+    });
+    h.setOrigin(job.id, "A"); // origin gone
+    h.addPresence("C"); // another live session
+    h.forceDue(job.id);
+
+    await h.runner.fireDue(h.ctx, { source: "session_start" });
+
+    expect(h.execCalls).toHaveLength(1);
+    expect(h.customMessages).toHaveLength(1);
+    expect(h.customMessages[0]?.content).toBe('Shell "ci" exit 1: false');
+    expect(h.customMessages[0]?.triggerTurn).toBe(false);
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0]?.content).toContain("exitCode: 1");
+    expect(h.privilege.pendingCount()).toBe(1); // wokeAgent === true
+    const after = h.store.get(job.id, h.project)!;
+    expect(after.lastStatus).toBe("ok");
+    expect(after.lastShell?.code).toBe(1);
+    expect(new Date(after.nextRunAt).getTime()).toBeGreaterThan(
+      new Date(T0).getTime(),
+    );
+    const history = h.ledger.history({ jobId: job.id });
+    expect(history.some((r) => r.detail?.includes("shell exit=1 woke"))).toBe(
+      true,
+    );
+  });
+
+  it("D1: shell job in role=notify with exit 0 and wakeOn=failure stays quiet and advances", async () => {
+    const h = makeHarness({
+      sessionId: "B", // smallest live id → elected owner (role="notify")
+      execResult: { stdout: "green\n", code: 0 },
+    });
+    h.trust.trust(h.project);
+    const job = h.store.create({
+      name: "ci",
+      prompt: "Inspect the failure.",
+      action: "shell",
+      command: "true",
+      wakeOn: "failure",
+      tier: "mutate",
+      schedule: parseSchedule("every 1h"),
+      scope: "project",
+      projectPath: h.project,
+    });
+    h.setOrigin(job.id, "A"); // origin gone
+    h.addPresence("C"); // another live session
+    h.forceDue(job.id);
+
+    await h.runner.fireDue(h.ctx, { source: "session_start" });
+
+    expect(h.execCalls).toHaveLength(1);
+    expect(h.customMessages).toEqual([]);
+    expect(h.sent).toEqual([]);
+    expect(h.privilege.pendingCount()).toBe(0);
+    const after = h.store.get(job.id, h.project)!;
+    expect(after.lastStatus).toBe("ok");
+    expect(after.lastShell?.code).toBe(0);
+    expect(after.runCount).toBe(1);
+    expect(new Date(after.nextRunAt).getTime()).toBeGreaterThan(
+      new Date(T0).getTime(),
+    );
+    const history = h.ledger.history({ jobId: job.id });
+    expect(
+      history.some(
+        (r) => r.detail?.includes("shell exit=0") && !r.detail.includes("woke"),
+      ),
+    ).toBe(true);
   });
 });
