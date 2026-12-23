@@ -14,8 +14,11 @@
  *  2. Origin gone, lone session → full turn (a single session is never the
  *                             confusing case, so it keeps today's behavior).
  *  3. Origin gone, many sessions → deterministically elect one owner (the
- *                             lexicographically smallest live id) which emits
- *                             a NOTIFY (no surprise turn); the rest defer.
+ *                             lexicographically smallest live id). Prompt jobs
+ *                             emit a NOTIFY (no surprise turn); shell jobs keep
+ *                             their wakeOn (run once under the lock, wake if
+ *                             configured); display-only kinds are unaffected;
+ *                             the rest defer.
  *
  * Determinism matters: because every session sorts the same live set, they
  * all agree on the owner, so at most one session acts even before the lock.

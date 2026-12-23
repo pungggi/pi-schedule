@@ -526,8 +526,9 @@ export class ScheduleRunner {
     const action: JobAction = job.action ?? DEFAULT_JOB_ACTION;
 
     // Elected-owner downgrade: the origin session is gone and several sessions
-    // are open. Agent-turn kinds are demoted to a notify so no surprise turn
-    // lands here; display-only kinds (notify/message) are unaffected.
+    // are open. Prompt jobs are demoted to a notify so no surprise turn lands
+    // here; shell jobs keep their wakeOn and display-only kinds
+    // (notify/message) are unaffected.
     if (opts.role === "notify" && action === "prompt") {
       const msg = downgradeNotice(job);
       if (ctx.hasUI) ctx.ui.notify(msg, "info");
@@ -582,10 +583,7 @@ export class ScheduleRunner {
     }
 
     if (action === "shell") {
-      return this.deliverShell(ctx, job, {
-        ...opts,
-        suppressWake: opts.role === "notify",
-      });
+      return this.deliverShell(ctx, job, opts);
     }
 
     // prompt (default)
@@ -607,8 +605,6 @@ export class ScheduleRunner {
       source: FireSource;
       forced: boolean;
       deliverAs?: "followUp" | "steer";
-      /** Elected-owner downgrade: run the command but do not wake the agent. */
-      suppressWake?: boolean;
     },
   ): Promise<{ detail?: string; wokeAgent: boolean; lastShell?: ShellRunResult }> {
     const command = job.command?.trim();
@@ -673,38 +669,29 @@ export class ScheduleRunner {
     }
 
     let wokeAgent = false;
-    let wakeSuppressed = false;
     if (shouldWakeForShell(job, lastShell)) {
       const instruction = selectShellFollowUp(job, lastShell);
       if (instruction) {
-        if (opts.suppressWake) {
-          // Origin gone + several sessions open: the command still ran (once,
-          // under the lock), but we notify instead of injecting a turn into an
-          // arbitrary session. The persisted shell result above lets any
-          // session pick it up with run_now.
-          const msg = downgradeNotice(job);
-          if (ctx.hasUI) ctx.ui.notify(msg, "info");
-          else console.log(msg);
-          wakeSuppressed = true;
-        } else {
-          const body = buildShellFollowUpPrompt({
-            job,
-            runId: opts.runId,
-            source: opts.source,
-            forced: opts.forced,
-            result: lastShell, // transient copy keeps full output for the task
-            instruction,
-          });
-          await this.sendAgentMessage(body, ctx, opts.deliverAs);
-          wokeAgent = true;
-        }
+        // Under role="notify" (origin gone, several sessions open), shell jobs
+        // still keep their wakeOn: the command runs once under the lock in the
+        // elected owner and its wake prompt is delivered there.
+        const body = buildShellFollowUpPrompt({
+          job,
+          runId: opts.runId,
+          source: opts.source,
+          forced: opts.forced,
+          result: lastShell, // transient copy keeps full output for the task
+          instruction,
+        });
+        await this.sendAgentMessage(body, ctx, opts.deliverAs);
+        wokeAgent = true;
       }
     }
 
     // Persisted copy: redact credential-shaped output before it lands in
     // schedules.json (outlives the session; readable by any agent/user with
     // home access). Command stays verbatim — it must re-run.
-    const detail = `shell exit=${lastShell.code}${lastShell.killed ? " killed" : ""}${wokeAgent ? " woke" : ""}${wakeSuppressed ? " woke-suppressed" : ""}`;
+    const detail = `shell exit=${lastShell.code}${lastShell.killed ? " killed" : ""}${wokeAgent ? " woke" : ""}`;
     return { detail, wokeAgent, lastShell: persistedShell };
   }
 
