@@ -16,6 +16,7 @@
  * a torn read, or a permission blip degrades to "not present" rather than
  * taking a delivery — or the session — down.
  */
+import { createHash } from "node:crypto";
 import {
   mkdirSync,
   readFileSync,
@@ -54,9 +55,16 @@ function defaultIsProcessAlive(pid: number): boolean {
   }
 }
 
-/** File-name-safe slug for a session id (ids are opaque; be defensive). */
+/**
+ * File-name-safe, collision-resistant slug for a session id (ids are opaque).
+ * Combines a truncated readable prefix with a SHA-1 digest of the raw id so
+ * distinct ids (e.g. `a/b` and `a_b`) never map to the same file and long ids
+ * stay within filesystem name limits.
+ */
 function safeName(sessionId: string): string {
-  return sessionId.replace(/[^A-Za-z0-9_.-]/g, "_");
+  const slug = sessionId.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 64);
+  const hash = createHash("sha1").update(sessionId).digest("hex").slice(0, 12);
+  return `s-${slug}.${hash}`;
 }
 
 export class SessionPresence {
