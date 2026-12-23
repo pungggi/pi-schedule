@@ -212,30 +212,30 @@ schedule action=cancel id=abc123def456
 ### Origin-first delivery (multi-session projects)
 
 A due job is evaluated inside every live session on the project. Without
-routing, whichever session's ticker fires first wins the lock and the agent
-turn lands there — confusing when you have several sessions open on one
-project and a scheduled prompt barges into unrelated work. The **origin-first
-ladder** targets delivery instead:
+routing, whichever session fires first wins the lock and gets the turn. The
+**origin-first ladder** routes delivery instead:
 
-1. **Origin session alive** — the session that *created* the job (recorded as
-   `originSessionId`) delivers the full agent turn; every other session
-   defers (a complete no-op — no lock, no ledger, no schedule advance).
-2. **Origin gone, lone session** — the single remaining session delivers the
-   full turn (one session is never the confusing case).
-3. **Origin gone, several sessions open** — one owner is elected
-   deterministically (smallest live session id) and receives a **notify**
-   (`schedule action=run_now id=…`) instead of a surprise turn; the rest
-   defer. Shell jobs still run their command once (under the lock) but the
-   optional wake is downgraded to the same notify.
+1. **Origin session alive**: the session that created the job (recorded as
+   `originSessionId`) delivers the full turn, and every other session defers
+   with no lock, ledger write, or schedule advance.
+2. **Origin gone, lone session**: the single remaining session delivers the
+   full turn, since one session is not ambiguous.
+3. **Origin gone, several sessions open**: one owner is elected
+   deterministically (smallest live session id) and prompt jobs emit a
+   **notify** (`schedule action=run_now id=…`) instead of starting an agent
+   turn. Shell jobs keep their `wakeOn` setting, run once under the lock in
+   the elected owner, and wake there if configured. Display-only kinds
+   (`notify`, `message`) are unaffected, and every other session defers.
+
+While the origin session is alive, a job waits for it, including when that
+session is busy. A job without an origin stays in notify mode for prompt jobs
+while more than one session is open. `run_now` always delivers in the current
+session, ignoring the ladder.
 
 Liveness comes from per-session heartbeat files under
-`~/.pi-schedule/presence/` (fresh within 3 ticks **and** pid-alive), refreshed
-every tick and removed on shutdown. `run_now` is an explicit act in the
-current session and always delivers a full turn there, ignoring the ladder.
-Jobs created before this feature (no `originSessionId`) are treated as
-origin-absent, so they immediately stop hijacking arbitrary sessions.
-On a pi build that does not expose a session id, delivery degrades to the
-previous single-flight behavior.
+`~/.pi-schedule/presence/` (fresh within 3 ticks and pid-alive), refreshed
+every tick and removed on shutdown. On a pi build that does not expose a
+session id, delivery degrades to the previous single-flight behavior.
 
 Fired jobs use an isolated prompt contract:
 

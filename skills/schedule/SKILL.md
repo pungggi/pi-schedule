@@ -253,6 +253,9 @@ schedule action=create name="standup-prep"
   job's `lastStatus` is `error`.
 - **Stop noise:** `action=disable` pauses a job (keeps it); `action=cancel`
   deletes it. Don't leave noisy jobs running.
+- **Origin session:** the session that creates a job is its origin. When that
+  session is gone and several sessions are open, prompt jobs only leave a
+  notice. Create long-lived jobs from a long-lived session.
 
 ## Reference
 
